@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from copy import copy
 from enum import Enum
-from functools import lru_cache
+from functools import cache, lru_cache
 from textwrap import dedent
 from types import MappingProxyType, UnionType
 from typing import (
@@ -130,11 +130,26 @@ LEADING_INLINE_FLAGS = re.compile(r"\(\?([aiLmsux]+)\)")
 # Whitespace that re.VERBOSE ignores.
 VERBOSE_WHITESPACE = frozenset(" \t\n\r\v\f")
 
-# Escape sequences that have the same meaning in Python and in ECMA-262. \b
-# and \B are included even though Python matches word boundaries against
-# Unicode word characters, while ECMA-262 only matches them against ASCII
-# ones.
-SHARED_ESCAPE_LETTERS = frozenset("bdDfnrstvwSW")
+# Escape sequences that have the same meaning in Python and in ECMA-262.
+SHARED_ESCAPE_LETTERS = frozenset("fnrtv")
+
+# Escape sequences that match a different set of characters in Python than in
+# ECMA-262. Python matches them against Unicode characters, while ECMA-262
+# matches \d, \w, \b and their negations against ASCII characters only, and
+# \s and \S against a different set of whitespace characters (Python also
+# matches \x1c-\x1f and \x85, ECMA-262 also matches \ufeff).
+#
+# With re.ASCII, Python also matches \d, \w, \b and their negations against
+# ASCII characters only, so they can be copied as they are. \s and \S still
+# need translating, as they match fewer characters than they do in ECMA-262.
+#
+# Without re.ASCII, only \s and \S can be translated, because the others
+# match too many characters to spell them out, or cannot be expressed at all.
+UNICODE_ESCAPE_LETTERS = frozenset("dDsSwWbB")
+
+# Body of an ECMA-262 character class that matches what \s matches in Python
+# with re.ASCII.
+ASCII_SPACE_RANGES = r"\u0009-\u000D\u0020"
 
 # Escape sequences with an ECMA-262 equivalent. ECMA-262 patterns are never
 # multiline, so ^ and $ can only match at the start and at the end of the
@@ -152,10 +167,50 @@ DIGITS = frozenset("0123456789")
 SHARED_GROUP_PREFIXES = ("(?:", "(?=", "(?!", "(?<=", "(?<!")
 
 
-def scan_escape(pattern: str, index: int, *, in_class: bool) -> tuple[int, str] | None:
+@cache
+def unicode_space_ranges() -> str:
+    r"""Return the body of an ECMA-262 character class that matches what
+    ``\s`` matches in a Python Unicode pattern.
+
+    The ranges are read from Python itself, so they always match the Unicode
+    version of the running interpreter. They are all in the Basic Multilingual
+    Plane."""
+    code_points = "".join(map(chr, range(0x10000)))
+    return "".join(
+        f"\\u{match.start():04X}"
+        if match.end() - match.start() == 1
+        else f"\\u{match.start():04X}-\\u{match.end() - 1:04X}"
+        for match in re.finditer(r"\s+", code_points)
+    )
+
+
+def translate_unicode_escape(escape_letter: str, *, ascii_only: bool) -> str | None:
+    r"""Return the Python escape sequence ``\<escape_letter>``, used outside a
+    character class, as an ECMA-262 one, or ``None`` if there is none."""
+    if escape_letter not in "sS":
+        # \d and \w match too many characters (\w alone covers hundreds of
+        # ranges, \d over 300 characters, many of them above U+FFFF) to spell
+        # them out, \D and \W are their complements, and the Unicode-aware
+        # word boundaries \b and \B cannot be expressed at all.
+        return None
+    caret = "^" if escape_letter == "S" else ""
+    return f"[{caret}{space_ranges(ascii_only=ascii_only)}]"
+
+
+def space_ranges(*, ascii_only: bool) -> str:
+    r"""Return the body of an ECMA-262 character class that matches what
+    ``\s`` matches in Python."""
+    return ASCII_SPACE_RANGES if ascii_only else unicode_space_ranges()
+
+
+def scan_escape(
+    pattern: str, index: int, *, in_class: bool, ascii_only: bool
+) -> tuple[int, str] | None:
     """Return the ECMA-262 translation of the escape sequence that starts at
     *index*, along with the index right after it, or ``None`` if that sequence
-    has no ECMA-262 equivalent."""
+    has no ECMA-262 equivalent.
+
+    *ascii_only* indicates that re.ASCII is set."""
     char = pattern[index + 1 : index + 2]
     if not char:
         return None
@@ -165,8 +220,17 @@ def scan_escape(pattern: str, index: int, *, in_class: bool) -> tuple[int, str] 
         if len(digits) != HEX_ESCAPE_SIZES[char] or not HEX_DIGITS.issuperset(digits):
             return None
         return end, pattern[index:end]
-    if char in SHARED_ESCAPE_LETTERS or (char == "B" and not in_class):
+    if char in SHARED_ESCAPE_LETTERS or (char == "b" and in_class):
+        # \b is a word boundary outside character classes, but a backspace
+        # within them, in both dialects.
         return index + 2, pattern[index : index + 2]
+    if char in UNICODE_ESCAPE_LETTERS and not (char == "B" and in_class):
+        if ascii_only and char not in "sS":
+            return index + 2, pattern[index : index + 2]
+        # Within character classes, scan_class() handles these escape
+        # sequences before they get here, except for \b.
+        translation = translate_unicode_escape(char, ascii_only=ascii_only)
+        return None if translation is None else (index + 2, translation)
     if char in CONVERTED_ESCAPES and not in_class:
         return index + 2, CONVERTED_ESCAPES[char]
     if char in DIGITS:
@@ -181,30 +245,69 @@ def scan_escape(pattern: str, index: int, *, in_class: bool) -> tuple[int, str] 
     return index + 2, pattern[index : index + 2]
 
 
-def scan_class(pattern: str, index: int) -> tuple[int, str] | None:
+# Pairs of shorthand escape sequences that match every character together,
+# which they do in both Python and ECMA-262, regardless of what each of them
+# matches.
+COMPLEMENTARY_SHORTHANDS = ("dD", "sS", "wW")
+
+
+def close_class(
+    members: list[str], shorthands: set[str], *, negated: bool, translatable: bool
+) -> str | None:
+    """Return the ECMA-262 character class made of the given translated
+    *members*, or ``None`` if the class has no ECMA-262 equivalent.
+
+    *shorthands* are the shorthand escape sequences of the original class, and
+    *translatable* indicates whether all of them could be translated."""
+    caret = "^" if negated else ""
+    if any(set(pair) <= shorthands for pair in COMPLEMENTARY_SHORTHANDS):
+        return rf"[{caret}\s\S]"
+    if not translatable:
+        return None
+    return f"[{caret}{''.join(members)}]"
+
+
+def scan_class(pattern: str, index: int, *, ascii_only: bool) -> tuple[int, str] | None:
     """Return the ECMA-262 translation of the character class that starts at
     *index*, along with the index right after it, or ``None`` if that class
     has no ECMA-262 equivalent."""
-    start = index
     index += 1
-    if pattern[index : index + 1] == "^":
+    negated = pattern[index : index + 1] == "^"
+    if negated:
         index += 1
     if pattern[index : index + 1] == "]":
         # Python reads a leading ] as a literal, ECMA-262 as the end of an
         # empty class.
         return None
+    members: list[str] = []
+    shorthands: set[str] = set()
+    translatable = True
     while index < len(pattern):
         char = pattern[index]
         if char == "]":
-            return index + 1, pattern[start : index + 1]
+            text = close_class(members, shorthands, negated=negated, translatable=translatable)
+            return None if text is None else (index + 1, text)
         if char == "\\":
-            # Escape sequences are never translated within a character class,
-            # so the class can be copied verbatim.
-            escape = scan_escape(pattern, index, in_class=True)
+            letter = pattern[index + 1 : index + 2]
+            is_shorthand = letter in UNICODE_ESCAPE_LETTERS and letter != "b"
+            if is_shorthand:
+                shorthands.add(letter)
+            if is_shorthand and (not ascii_only or letter in "sS"):
+                if letter == "s":
+                    members.append(space_ranges(ascii_only=ascii_only))
+                else:
+                    # The class may still be spelled out as a whole if it
+                    # also has the complementary escape sequence.
+                    translatable = False
+                index += 2
+                continue
+            escape = scan_escape(pattern, index, in_class=True, ascii_only=ascii_only)
             if escape is None:
                 return None
+            members.append(pattern[index : escape[0]])
             index = escape[0]
             continue
+        members.append(char)
         index += 1
     return None
 
@@ -254,14 +357,15 @@ def translate_pattern(pattern: str, flags: int) -> str | None:
     See https://ecma-international.org/publications-and-standards/standards/ecma-262/
     """
     verbose = bool(flags & re.VERBOSE)
+    ascii_only = bool(flags & re.ASCII)
     output = []
     index = 0
     while index < len(pattern):
         char = pattern[index]
         if char == "\\":
-            result = scan_escape(pattern, index, in_class=False)
+            result = scan_escape(pattern, index, in_class=False, ascii_only=ascii_only)
         elif char == "[":
-            result = scan_class(pattern, index)
+            result = scan_class(pattern, index, ascii_only=ascii_only)
         elif char == "(":
             result = scan_group(pattern, index)
         elif char == "{":
