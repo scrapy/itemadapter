@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping  # noqa: TC003
 from types import MappingProxyType
 
 import pytest
@@ -170,6 +171,48 @@ class TestPydantic:
             "required": ["foo"],
         }
         check_schemas(actual, expected)
+
+    @requires_pydantic
+    def test_json_schema_mapping_length(self):
+        from itemadapter._imports import pydantic
+
+        class Nested(pydantic.BaseModel):
+            x: int
+
+        class Model(pydantic.BaseModel):
+            counts: Mapping[str, int] | list[int] | None = pydantic.Field(
+                min_length=1, max_length=2
+            )
+            text: str | None = pydantic.Field(min_length=1)
+            mixed: str | int = pydantic.Field(min_length=1)
+            nested: Nested = pydantic.Field(min_length=1)
+
+        props = ItemAdapter.get_json_schema(Model)["properties"]
+        assert props["counts"] == {
+            "anyOf": [
+                {"type": "null"},
+                {"type": "object", "additionalProperties": {"type": "integer"}},
+                {"type": "array", "items": {"type": "integer"}},
+            ],
+            "minProperties": 1,
+            "maxProperties": 2,
+            "minItems": 1,
+            "maxItems": 2,
+        }
+        assert props["text"] == {
+            "type": ["null", "string"],
+            "minLength": 1,
+        }
+        assert props["mixed"] == {
+            "type": ["integer", "string"],
+            "minLength": 1,
+        }
+        assert props["nested"] == {
+            "type": "object",
+            "properties": {"x": {"type": "integer"}},
+            "required": ["x"],
+            "minProperties": 1,
+        }
 
     @requires_pydantic
     def test_json_schema_validators(self):
