@@ -5,6 +5,7 @@ import dataclasses
 import inspect
 import operator
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from copy import copy
@@ -352,11 +353,14 @@ def update_prop_from_origin(
         if issubclass(origin, Mapping):
             prop.setdefault("type", "object")
             args = get_args(prop_type)
-            if args:
-                assert len(args) == 2
+            if origin is Counter:
+                value_type = int
+            elif len(args) == 2:
                 value_type = args[1]
-                props = prop.setdefault("additionalProperties", {})
-                update_prop_from_type(props, value_type, state)
+            else:
+                return
+            props = prop.setdefault("additionalProperties", {})
+            update_prop_from_type(props, value_type, state)
             return
     if origin in UNION_TYPES:
         update_prop_from_union(prop, prop_type, state)
