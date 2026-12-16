@@ -284,6 +284,12 @@ class Product:
 }
 ```
 
+A `typing.Literal` field with JSON-compatible scalar choices generates an
+`enum`. For example, `Literal["S", "M", "L"]` produces
+`{"type": "string", "enum": ["S", "M", "L"]}`. Enum members use their
+values. If any choice cannot be represented, e.g. a byte string, the
+constraint is omitted rather than including only some choices.
+
 You can also extend or override JSON Schema data at the item class or field
 level:
 

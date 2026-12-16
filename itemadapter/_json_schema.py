@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import inspect
+import math
 import operator
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -15,6 +16,7 @@ from types import MappingProxyType, UnionType
 from typing import (
     TYPE_CHECKING,
     Any,
+    Literal,
     Protocol,
     Union,
     get_args,
@@ -334,6 +336,32 @@ def update_prop_from_pattern(prop: dict[str, Any], pattern: str | re.Pattern[str
 UNION_TYPES = {Union, UnionType}
 
 
+def update_prop_from_choices(
+    prop: dict[str, Any], values: list[Any], state: _JsonSchemaState
+) -> None:
+    value_types = tuple({type(v) for v in values})
+    prop_type = value_types[0] if len(value_types) == 1 else Union[value_types]  # noqa: UP007
+    update_prop_from_type(prop, prop_type, state)
+    prop.setdefault("enum", values)
+
+
+def update_prop_from_literal(
+    prop: dict[str, Any], prop_type: Any, state: _JsonSchemaState
+) -> None:
+    choices = {}
+    for arg in get_args(prop_type):
+        value = arg.value if isinstance(arg, Enum) else arg
+        if type(value) not in SIMPLE_TYPES or (
+            isinstance(value, float) and not math.isfinite(value)
+        ):
+            # A partial enum would reject valid alternatives, e.g. bytes.
+            return
+        # An enum member and its value may both occur. Keep 0 distinct from False.
+        choices[isinstance(value, bool), value] = value
+    if choices:
+        update_prop_from_choices(prop, list(choices.values()), state)
+
+
 def update_prop_from_origin(
     prop: dict[str, Any], origin: Any, prop_type: Any, state: _JsonSchemaState
 ) -> None:
@@ -360,6 +388,8 @@ def update_prop_from_origin(
             return
     if origin in UNION_TYPES:
         update_prop_from_union(prop, prop_type, state)
+    elif origin is Literal:
+        update_prop_from_literal(prop, prop_type, state)
 
 
 def update_prop_from_type(
@@ -385,11 +415,7 @@ def update_prop_from_type(
                 prop.setdefault(k, v)
             return
         if issubclass(prop_type, Enum):
-            values = [item.value for item in prop_type]
-            value_types = tuple({type(v) for v in values})
-            prop_type = value_types[0] if len(value_types) == 1 else Union[value_types]  # noqa: UP007
-            update_prop_from_type(prop, prop_type, state)
-            prop.setdefault("enum", values)
+            update_prop_from_choices(prop, [item.value for item in prop_type], state)
             return
         if not issubclass(prop_type, str):
             if isinstance(prop_type, ObjectProtocol):
