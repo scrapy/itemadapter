@@ -7,6 +7,7 @@
 .coverage
 htmlcov/
 coverage.xml
+testenv.junit.xml
 /dist/
 .venv/
 .idea/
