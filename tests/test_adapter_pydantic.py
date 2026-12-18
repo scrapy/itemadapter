@@ -226,3 +226,21 @@ class TestPydantic:
             "required": ["name", "age", "year", "tags"],
         }
         check_schemas(actual, expected)
+
+    @requires_pydantic
+    def test_json_schema_validators_without_json_schema_equivalent(self):
+        from decimal import Decimal  # noqa: TC003
+
+        from itemadapter._imports import pydantic
+
+        class Model(pydantic.BaseModel):
+            # Not a pattern, and not reflected in the JSON Schema.
+            value: Decimal = pydantic.Field(max_digits=5, decimal_places=2)
+
+        actual = ItemAdapter.get_json_schema(Model)
+        expected = {
+            "type": "object",
+            "properties": {"value": {}},
+            "required": ["value"],
+        }
+        check_schemas(actual, expected)
