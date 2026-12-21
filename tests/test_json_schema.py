@@ -31,6 +31,10 @@ from tests import (
 _T = TypeVar("_T")
 
 
+class _GenericCounter(Counter[_T]):  # pylint: disable=abstract-method
+    pass
+
+
 if ScrapySubclassedItem and AttrsItem:
     from scrapy import Field as ScrapyField
     from scrapy import Item as ScrapyItem
@@ -463,8 +467,11 @@ class TestJsonSchema:
         }
         check_schemas(actual, expected)
 
-    def test_parameterized_counter(self):
-        item_cls = make_dataclass("Inventory", [("counts", Counter[str])])
+    @pytest.mark.parametrize(
+        "annotation", [Counter[str], _GenericCounter[str]], ids=["counter", "counter-subclass"]
+    )
+    def test_parameterized_counter(self, annotation):
+        item_cls = make_dataclass("Inventory", [("counts", annotation)])
         prop = ItemAdapter.get_json_schema(item_cls)["properties"]["counts"]
         assert prop == {"type": "object", "additionalProperties": {"type": "integer"}}
 
