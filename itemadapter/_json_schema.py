@@ -353,7 +353,7 @@ def update_prop_from_origin(
         if issubclass(origin, Mapping):
             prop.setdefault("type", "object")
             args = get_args(prop_type)
-            if origin is Counter:
+            if issubclass(origin, Counter):
                 value_type = int
             elif len(args) == 2:
                 value_type = args[1]
