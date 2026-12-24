@@ -238,6 +238,26 @@ class TestTypedDictTypeHint:
         }
         check_schemas(actual, expected)
 
+    def test_annotated_inside_qualifier_inside_annotated(self):
+        class TypedDictItemRepeatedAnnotated(TypedDict):
+            value: Annotated[
+                Required[Annotated[int, {"json_schema_extra": {"minimum": 1}}]],
+                {"json_schema_extra": {"minimum": 0}},
+            ]
+
+        # The outermost metadata wins.
+        assert get_field_meta_from_class(TypedDictItemRepeatedAnnotated, "value") == {
+            "json_schema_extra": {"minimum": 0}
+        }
+        actual = ItemAdapter.get_json_schema(TypedDictItemRepeatedAnnotated)
+        expected = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"value": {"minimum": 0, "type": "integer"}},
+            "required": ["value"],
+        }
+        check_schemas(actual, expected)
+
     def test_nested_annotated(self):
         class TypedDictItemNestedAnnotated(TypedDict):
             values: list[Annotated[int, {"json_schema_extra": {"minimum": 0}}]]
