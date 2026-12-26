@@ -338,7 +338,9 @@ class ScrapyItemAdapter(_MixinDictScrapyItemAdapter, AdapterInterface):
         schema = super().get_json_schema(item_class, _state=_state)
         _setdefault_attribute_types_on_json_schema(schema, item_class, _state)
         _setdefault_attribute_docstrings_on_json_schema(schema, item_class)
-        schema.pop("required", None)
+        # Scrapy fields are optional unless the item explicitly marks them as required.
+        if "required" not in getattr(item_class, "__json_schema_extra__", {}):
+            schema.pop("required", None)
         return schema
 
     def field_names(self) -> KeysView[str]:

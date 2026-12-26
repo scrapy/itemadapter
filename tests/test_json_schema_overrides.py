@@ -122,3 +122,14 @@ def test_class_json_schema_extra_unchanged():
     schema = ItemAdapter.get_json_schema(Product)
     assert schema["properties"] == {"name": {"description": "Product name."}}
     assert extra == {"properties": {"name": {}}}
+
+
+@requires_scrapy
+@pytest.mark.parametrize("required", [[], ["sku"]])
+def test_scrapy_explicit_required(required):
+    class Product(scrapy.Item):
+        __json_schema_extra__ = {"required": required}
+        sku = scrapy.Field()
+        note = scrapy.Field()
+
+    assert ItemAdapter.get_json_schema(Product)["required"] == required
