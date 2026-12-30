@@ -29,6 +29,7 @@ class SimpleEnum(Enum):
         ),
         (Literal["cpu", b"cuda"], {}),
         (Literal[SimpleEnum.not_finite], {}),
+        (Literal[()], {}),
     ],
 )
 def test_literal(field_type, expected):
