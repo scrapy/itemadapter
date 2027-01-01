@@ -4,6 +4,7 @@ import inspect
 import json
 import re
 import typing
+from collections import Counter
 from collections.abc import Mapping, Sequence  # noqa: TC003
 from dataclasses import dataclass, field, make_dataclass
 from enum import Enum
@@ -28,6 +29,10 @@ from tests import (
 )
 
 _T = TypeVar("_T")
+
+
+class _GenericCounter(Counter[_T]):  # pylint: disable=abstract-method
+    pass
 
 
 if ScrapySubclassedItem and AttrsItem:
@@ -461,6 +466,22 @@ class TestJsonSchema:
             "required": ["foo"],
         }
         check_schemas(actual, expected)
+
+    @pytest.mark.parametrize(
+        "annotation", [Counter[str], _GenericCounter[str]], ids=["counter", "counter-subclass"]
+    )
+    def test_parameterized_counter(self, annotation):
+        item_cls = make_dataclass("Inventory", [("counts", annotation)])
+        prop = ItemAdapter.get_json_schema(item_cls)["properties"]["counts"]
+        assert prop == {"type": "object", "additionalProperties": {"type": "integer"}}
+
+    def test_single_parameter_mapping(self):
+        class StringMap(dict[str, _T]):
+            pass
+
+        item_cls = make_dataclass("Inventory", [("labels", StringMap[str])])
+        prop = ItemAdapter.get_json_schema(item_cls)["properties"]["labels"]
+        assert prop == {"type": "object"}
 
     def test_custom_mapping(self):
         @dataclass
